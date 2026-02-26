@@ -37,6 +37,9 @@ import {
   Award,
   AlertTriangle,
   Flag,
+  FlaskConical,
+  Terminal,
+  Loader2,
 } from "lucide-react";
 import { Card } from "./ui/card";
 import { Badge } from "./ui/badge";
@@ -67,8 +70,183 @@ interface FlowNode {
   module?: string;
 }
 
+// API keys: set VITE_SLACK_BOT_TOKEN and VITE_GEMINI_API_KEY in .env.local
+const getEnv = (key: string) => (typeof import.meta !== "undefined" && (import.meta as { env?: Record<string, string> }).env?.[key]) ?? "";
+const SLACK_BOT_TOKEN = getEnv("VITE_SLACK_BOT_TOKEN");
+const GEMINI_API_KEY = getEnv("VITE_GEMINI_API_KEY");
+
+function logEnvDebug(appendLog: (t: string, s?: "info" | "success" | "error") => void) {
+  const meta = typeof import.meta !== "undefined" ? import.meta : null;
+  appendLog("[Debug] import.meta exists: " + !!meta, "info");
+  const env = meta ? (meta as { env?: Record<string, string> }).env : null;
+  appendLog("[Debug] import.meta.env exists: " + !!env, "info");
+  if (env && typeof env === "object") {
+    const viteKeys = Object.keys(env).filter((k) => k.startsWith("VITE_"));
+    appendLog("[Debug] VITE_* keys in env: " + (viteKeys.length ? viteKeys.join(", ") : "(none)"), "info");
+    const slack = getEnv("VITE_SLACK_BOT_TOKEN");
+    const gemini = getEnv("VITE_GEMINI_API_KEY");
+    appendLog("[Debug] VITE_SLACK_BOT_TOKEN: " + (slack ? "set, length=" + slack.length : "empty/missing"), "info");
+    appendLog("[Debug] VITE_GEMINI_API_KEY: " + (gemini ? "set, length=" + gemini.length : "empty/missing"), "info");
+  }
+}
+
+const SM1_INTRO_MESSAGE = `Welcome to your Sid&Co client channel! This is the SM-1 Team Introduction.
+
+Your dedicated PM and Designer have been invited to this channel. We'll use it for strategy updates, calendar approvals, and draft reviews.
+
+— Sid&Co Flow (Test Lab)`;
+
+const DUMMY_MEETING_TRANSCRIPT = `Strategy call with client - Feb 2025
+
+Client wants to focus on Instagram Reels and YouTube Shorts for Q2. They mentioned budget around 50k per month for ads. Goals: increase brand awareness and drive website sign-ups. They have a product launch in April and need a content pillar around that. Also interested in influencer collabs with micro-influencers in the fitness space.`;
+
+/** Renders text with **...** as bold and newlines preserved. Escapes HTML for safety. */
+function renderMarkdownBold(text: string): string {
+  const escaped = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  return escaped
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\n/g, "<br />");
+}
+
 export function ClientOperationsPlatform() {
   const [activeView, setActiveView] = useState("flow");
+  const [dummyClientName, setDummyClientName] = useState("TestCorp");
+  const [inviteUserIds, setInviteUserIds] = useState("");
+  const [automationLog, setAutomationLog] = useState<{ text: string; status: "info" | "success" | "error" }[]>([]);
+  const [roadmapPreview, setRoadmapPreview] = useState<string>("");
+  const [meetingTranscript, setMeetingTranscript] = useState<string>(DUMMY_MEETING_TRANSCRIPT);
+  const [paymentLoading, setPaymentLoading] = useState(false);
+  const [geminiLoading, setGeminiLoading] = useState(false);
+
+  const appendLog = (text: string, status: "info" | "success" | "error" = "info") => {
+    setAutomationLog((prev) => [...prev, { text, status }]);
+  };
+
+  const handleProcessDummyPayment = async () => {
+    const name = dummyClientName.trim() || "TestCorp";
+    const channelName = "client-" + name.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "").slice(0, 21);
+    setPaymentLoading(true);
+    setAutomationLog([]);
+    appendLog(`Simulating payment-success for "${name}"...`, "info");
+    appendLog("Creating Slack Channel...", "info");
+
+    if (!SLACK_BOT_TOKEN) {
+      appendLog("Slack Bot Token not configured (set VITE_SLACK_BOT_TOKEN in .env.local)", "error");
+      logEnvDebug(appendLog);
+      setPaymentLoading(false);
+      return;
+    }
+
+    try {
+      // Use same-origin proxy to avoid CORS (Slack blocks browser Authorization header)
+      const createRes = await fetch("/api/slack/conversations.create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: channelName }),
+      });
+      const createData = await createRes.json();
+      if (!createData.ok) {
+        const err = createData.error ?? "unknown";
+        appendLog(`Creating Slack Channel... Failed (${err})`, "error");
+        if (err === "invalid_auth") {
+          appendLog("Tip: Use the Bot token (xoxb-...) from Slack app → OAuth & Permissions. Add scopes: channels:manage, chat:write, then reinstall to workspace.", "info");
+        }
+        setPaymentLoading(false);
+        return;
+      }
+      appendLog("Creating Slack Channel... Success", "success");
+      const channelId = createData.channel?.id;
+      if (!channelId) {
+        appendLog("Channel ID missing in response", "error");
+        setPaymentLoading(false);
+        return;
+      }
+
+      appendLog("Sending Welcome Message...", "info");
+      const postRes = await fetch("/api/slack/chat.postMessage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          channel: channelId,
+          text: SM1_INTRO_MESSAGE,
+        }),
+      });
+      const postData = await postRes.json();
+      if (!postData.ok) {
+        appendLog(`Sending Welcome Message... Failed (${postData.error ?? "unknown"})`, "error");
+        setPaymentLoading(false);
+        return;
+      }
+      appendLog("Sending Welcome Message... Success", "success");
+
+      const userIds = inviteUserIds.trim().replace(/\s+/g, "").split(",").filter(Boolean);
+      if (userIds.length > 0) {
+        appendLog("Inviting users to channel...", "info");
+        const inviteRes = await fetch("/api/slack/conversations.invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel: channelId, users: userIds.join(",") }),
+        });
+        const inviteData = await inviteRes.json();
+        if (!inviteData.ok) {
+          appendLog(`Invite failed (${inviteData.error ?? "unknown"}). Add scope channels:manage or check user IDs.`, "error");
+        } else {
+          appendLog(`Invited ${userIds.length} user(s) to channel. It should appear in your sidebar.`, "success");
+        }
+      }
+
+      appendLog(`Ready to create Trello ticket for ${name}`, "success");
+    } catch (e) {
+      appendLog(`Request failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    setPaymentLoading(false);
+  };
+
+  const handleSimulateMeeting = async () => {
+    setGeminiLoading(true);
+    setRoadmapPreview("");
+    setAutomationLog((prev) => [...prev, { text: "Sending transcript to Gemini...", status: "info" }]);
+
+    if (!GEMINI_API_KEY) {
+      appendLog("Gemini API key not configured (set VITE_GEMINI_API_KEY in .env.local)", "error");
+      logEnvDebug(appendLog);
+      setGeminiLoading(false);
+      return;
+    }
+
+    const transcript = meetingTranscript.trim() || DUMMY_MEETING_TRANSCRIPT;
+    const prompt = `Summarize this transcript into 3 content pillars for a strategy roadmap. Be concise and use bullet points.\n\nTranscript:\n${transcript}`;
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        appendLog(`Gemini request failed: ${data?.error?.message ?? res.statusText}`, "error");
+        setGeminiLoading(false);
+        return;
+      }
+      const text =
+        data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
+        "No summary generated.";
+      setRoadmapPreview(text);
+      appendLog("Gemini response received. Roadmap preview updated.", "success");
+    } catch (e) {
+      appendLog(`Gemini request failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    setGeminiLoading(false);
+  };
 
   const lanes = [
     {
@@ -589,7 +767,7 @@ export function ClientOperationsPlatform() {
           className="w-full"
         >
           <div className="overflow-x-auto pb-2 scrollbar-hide">
-            <TabsList className="flex md:grid w-max md:w-full md:grid-cols-6 mb-8 h-auto p-1 bg-white shadow-lg rounded-xl min-w-full">
+            <TabsList className="flex md:grid w-max md:w-full md:grid-cols-7 mb-8 h-auto p-1 bg-white shadow-lg rounded-xl min-w-full">
               <TabsTrigger
                 value="flow"
                 className="data-[state=active]:bg-blue-600 data-[state=active]:text-white py-3 px-4 flex-shrink-0"
@@ -625,6 +803,13 @@ export function ClientOperationsPlatform() {
                 className="data-[state=active]:bg-teal-600 data-[state=active]:text-white py-3 px-4 flex-shrink-0"
               >
                 Client
+              </TabsTrigger>
+              <TabsTrigger
+                value="testlab"
+                className="data-[state=active]:bg-amber-600 data-[state=active]:text-white py-3 px-4 flex-shrink-0 flex items-center gap-1.5"
+              >
+                <FlaskConical className="w-4 h-4" />
+                Test Lab
               </TabsTrigger>
             </TabsList>
           </div>
@@ -709,6 +894,127 @@ export function ClientOperationsPlatform() {
           <TabsContent value="pm">{renderDashboard("pm")}</TabsContent>
           <TabsContent value="team">{renderDashboard("team")}</TabsContent>
           <TabsContent value="client">{renderDashboard("client")}</TabsContent>
+
+          <TabsContent value="testlab" className="space-y-6">
+            <Card className="p-4 md:p-6 bg-white shadow-xl border-2 border-amber-200">
+              <h2 className="text-xl md:text-2xl font-bold text-gray-900 mb-2 flex items-center gap-2">
+                <FlaskConical className="w-6 h-6 text-amber-600" />
+                API Integration Test Workspace
+              </h2>
+              <p className="text-sm text-gray-600 mb-6">
+                Simulate client onboarding and meeting summary. Configure VITE_SLACK_BOT_TOKEN and VITE_GEMINI_API_KEY in .env.local.
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Dummy Client Name</label>
+                    <input
+                      type="text"
+                      value={dummyClientName}
+                      onChange={(e) => setDummyClientName(e.target.value)}
+                      placeholder="e.g. TestCorp"
+                      className="w-full rounded-lg border-2 border-gray-300 px-4 py-2 text-sm focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Slack User ID(s) to invite (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={inviteUserIds}
+                      onChange={(e) => setInviteUserIds(e.target.value)}
+                      placeholder="e.g. U01234ABCD or U01AB,U02CD"
+                      className="w-full rounded-lg border-2 border-gray-300 px-4 py-2 text-sm focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                    />
+                    <p className="mt-1 text-[10px] text-gray-500">
+                      Comma-separated. Find your ID: Slack → Profile → “…” → Copy member ID. Channel will show in your sidebar.
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleProcessDummyPayment}
+                    disabled={paymentLoading}
+                    className="flex items-center gap-2 rounded-lg bg-green-600 text-white px-4 py-2.5 font-semibold hover:bg-green-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {paymentLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <DollarSign className="w-4 h-4" />}
+                    Process Dummy Payment
+                  </button>
+                </div>
+                <div className="space-y-4">
+                  <p className="text-sm text-gray-600">Generate strategy roadmap from the meeting transcript below via Gemini.</p>
+                  <button
+                    onClick={handleSimulateMeeting}
+                    disabled={geminiLoading}
+                    className="flex items-center gap-2 rounded-lg bg-purple-600 text-white px-4 py-2.5 font-semibold hover:bg-purple-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {geminiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquare className="w-4 h-4" />}
+                    Simulate Meeting
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-6">
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Meeting transcript (edit below, then click Simulate Meeting)
+                </label>
+                <textarea
+                  value={meetingTranscript}
+                  onChange={(e) => setMeetingTranscript(e.target.value)}
+                  placeholder="Paste or edit meeting notes..."
+                  rows={8}
+                  className="w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-sm focus:border-purple-500 focus:ring-1 focus:ring-purple-500 resize-y min-h-[160px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMeetingTranscript(DUMMY_MEETING_TRANSCRIPT)}
+                  className="mt-2 text-xs text-purple-600 hover:underline"
+                >
+                  Reset to default dummy transcript
+                </button>
+              </div>
+
+              {roadmapPreview && (
+                <div className="mt-6 p-4 rounded-xl bg-purple-50 border-2 border-purple-200">
+                  <h3 className="font-bold text-gray-900 mb-2 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-purple-600" />
+                    Roadmap Preview
+                  </h3>
+                  <div
+                    className="text-sm text-gray-800 [&>strong]:font-bold"
+                    dangerouslySetInnerHTML={{ __html: renderMarkdownBold(roadmapPreview) }}
+                  />
+                </div>
+              )}
+
+              <div className="mt-6 rounded-xl bg-gray-900 text-gray-100 overflow-hidden border-2 border-gray-700">
+                <div className="flex items-center gap-2 px-4 py-2 border-b border-gray-700 bg-gray-800">
+                  <Terminal className="w-4 h-4" />
+                  <span className="text-xs font-semibold">Automation Log</span>
+                </div>
+                <div className="p-4 font-mono text-xs max-h-[200px] overflow-y-auto min-h-[80px]">
+                  {automationLog.length === 0 ? (
+                    <span className="text-gray-500">Log output will appear here...</span>
+                  ) : (
+                    automationLog.map((entry, i) => (
+                      <div
+                        key={i}
+                        className={
+                          entry.status === "success"
+                            ? "text-green-400"
+                            : entry.status === "error"
+                              ? "text-red-400"
+                              : "text-gray-300"
+                        }
+                      >
+                        {entry.text}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </Card>
+          </TabsContent>
         </Tabs>
 
         {/* Mobile-Friendly Legend */}

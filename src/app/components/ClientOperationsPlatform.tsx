@@ -36,6 +36,7 @@ import {
   User,
   Award,
   AlertTriangle,
+  Flag,
 } from "lucide-react";
 import { Card } from "./ui/card";
 import { Badge } from "./ui/badge";
@@ -45,6 +46,7 @@ import {
   TabsTrigger,
   TabsContent,
 } from "./ui/tabs";
+import React from "react";
 
 interface FlowNode {
   id: string;
@@ -121,7 +123,7 @@ export function ClientOperationsPlatform() {
   ];
 
   const recurringBillingNodes: FlowNode[] = [
-    { id: "monthly-trigger", label: "Monthly Trigger", lane: 4, type: "start", stage: 1, automated: true, description: "1st of every month" },
+    { id: "monthly-trigger", label: "Monthly Trigger", lane: 4, type: "start", stage: 1, automated: true, description: "Anchor-dated to Client Go-Live Date" },
     { id: "auto-invoice-monthly", label: "Generate Invoice", lane: 4, type: "process", automated: true, stage: 1, module: "Recurring Billing Engine" },
     { id: "auto-payment", label: "Auto-Payment Attempt", lane: 4, type: "process", automated: true, stage: 1 },
     { id: "payment-status-decision", label: "Payment Success?", lane: 1, type: "decision", stage: 1 },
@@ -164,7 +166,7 @@ export function ClientOperationsPlatform() {
     { id: "pms-9-share", label: "PMS-9: Share with Client", lane: 2, type: "process", stage: 3, person: "PM", description: "Via client portal" },
     { id: "draft-approval", label: "Draft Approved?", lane: 2, type: "decision", stage: 3 },
     { id: "change-count", label: "Change Count", lane: 2, type: "decision", stage: 3, description: "Changes > 2?" },
-    { id: "additional-billing", label: "ADDITIONAL BILLING", lane: 1, type: "alert", stage: 3, description: ">2 changes = Extra charge" },
+    { id: "revision-limit-flag", label: "Revision Limit Flag", lane: 1, type: "alert", stage: 3, description: "System Flag: 3+ revisions detected. PM/Sid to review for manual billing at month-end" },
     { id: "make-changes", label: "Apply Changes", lane: 3, type: "process", stage: 3, person: "Editor/Designer" },
     { id: "pms-11-final", label: "PMS-11: Final Approval", lane: 2, type: "process", stage: 3, person: "PM" },
     { id: "pms-12-schedule", label: "PMS-12: Schedule Posts", lane: 3, type: "process", stage: 3, person: "SMM", role: "Social Media Manager", description: "All platforms" },
@@ -193,8 +195,8 @@ export function ClientOperationsPlatform() {
 
   const businessRules = [
     { rule: "No Payment → No Work", icon: XCircle, color: "text-red-600", description: "Strict gate: Work cannot start without payment clearance" },
-    { rule: "Max 2 Change Rounds", icon: RefreshCw, color: "text-yellow-600", description: "Beyond 2 changes triggers additional billing" },
-    { rule: "Monthly Recurring Billing", icon: Calendar, color: "text-blue-600", description: "Auto-invoice on 1st, auto-payment attempt" },
+    { rule: "Max 2 Change Rounds", icon: RefreshCw, color: "text-yellow-600", description: "3+ revisions: soft flag for PM/Sid to review for manual billing at month-end" },
+    { rule: "Monthly Recurring Billing", icon: Calendar, color: "text-blue-600", description: "Recurring invoice anchor-dated to client go-live date (e.g. 8th of month)" },
     { rule: "Failed Payment = Pause", icon: PauseCircle, color: "text-orange-600", description: "3-day grace period, then production pauses" },
     { rule: "Capacity: 130 Clients", icon: Target, color: "text-purple-600", description: "Platform optimized to handle 130 concurrent clients" },
     { rule: "Auto-Task Assignment", icon: ListChecks, color: "text-green-600", description: "Tasks assigned based on role availability and workload" },
@@ -310,7 +312,11 @@ export function ClientOperationsPlatform() {
               </Badge>
             )}
             {isAlert && (
-              <AlertCircle className="w-3 h-3 md:w-5 md:h-5 text-red-600 flex-shrink-0" />
+              node.id === "revision-limit-flag" ? (
+                <Flag className="w-3 h-3 md:w-5 md:h-5 text-red-600 flex-shrink-0" />
+              ) : (
+                <AlertCircle className="w-3 h-3 md:w-5 md:h-5 text-red-600 flex-shrink-0" />
+              )
             )}
             {isStart && (
               <Zap className="w-3 h-3 md:w-5 md:h-5 text-green-600 flex-shrink-0" />
@@ -366,6 +372,7 @@ export function ClientOperationsPlatform() {
           { label: "Payment Failures", value: "3", trend: "-2", color: "bg-red-500" },
           { label: "Team Performance", value: "94.2%", trend: "+3.1%", color: "bg-orange-500" },
           { label: "Automation Rate", value: "76%", trend: "+12%", color: "bg-teal-500" },
+          { label: "Next Invoice", value: "Go-Live day of month", trend: "Per client", color: "bg-indigo-500" },
         ],
         sections: [
           { title: "Revenue Breakdown", items: ["Onboarding fees: ₹8.2L", "Monthly subscriptions: ₹28.5L", "Additional services: ₹5.8L"] },
@@ -414,7 +421,7 @@ export function ClientOperationsPlatform() {
         subtitle: "Project status & approvals",
         icon: Globe,
         metrics: [
-          { label: "Next Invoice", value: "₹45,000", trend: "Due: Mar 1", color: "bg-blue-500" },
+          { label: "Next Invoice: 8th of month", value: "₹45,000", trend: "Due next cycle", color: "bg-blue-500" },
           { label: "Active Projects", value: "2", trend: "+1", color: "bg-purple-500" },
           { label: "Pending Approvals", value: "1", trend: "0", color: "bg-yellow-500" },
           { label: "Posts This Month", value: "18", trend: "+3", color: "bg-green-500" },
